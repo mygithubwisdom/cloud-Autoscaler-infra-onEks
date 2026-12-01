@@ -1,3 +1,4 @@
+{{- if .Values.deployment.enabled }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -53,7 +54,7 @@ spec:
             - configMapRef:
                 name: {{ .Release.Name }}-task-api-config
           volumeMounts:
-            {{- if .Values.secrets.enabled }}
+            {{- if or .Values.secrets.enabled .Values.secrets.eso.enabled }}
             - name: application-db-secret
               mountPath: /mnt/secrets-store
               readOnly: true
@@ -94,7 +95,15 @@ spec:
                 - ALL
 
       volumes:
-        {{- if .Values.secrets.enabled }}
+        {{- if .Values.secrets.eso.enabled }}
+        - name: application-db-secret
+          secret:
+            secretName: task-api-db-credentials
+            defaultMode: 0444
+            items:
+              - key: db-password
+                path: db-password
+        {{- else if .Values.secrets.enabled }}
         - name: application-db-secret
           csi:
             driver: secrets-store.csi.k8s.io
@@ -108,3 +117,4 @@ spec:
             items:
               - key: global-bundle.pem
                 path: global-bundle.pem
+{{- end }}
