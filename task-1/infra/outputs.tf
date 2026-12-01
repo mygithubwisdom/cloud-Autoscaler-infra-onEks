@@ -36,3 +36,8 @@ output "ssm_session_document_name" { value = aws_ssm_document.session_logging.na
 output "ssm_operator_policy_arn" { value = aws_iam_policy.ssm_operator.arn }
 
 output "application_namespace" { value = var.application_namespace }
+
+output "eso_reader_role_arn" {
+  description = "IRSA role for the dedicated ESO application database Secret reader."
+  value       = aws_iam_role.eso_reader.arn
+}
