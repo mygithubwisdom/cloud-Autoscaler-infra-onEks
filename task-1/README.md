@@ -34,7 +34,7 @@ and the mock tests on a normal GitHub runner.
 | `rds_database.tf` | Private encrypted PostgreSQL, backups, managed master credentials and app secret placeholder |
 | `ssm.tf` | Worker session logging, optional private endpoints and unattached operator policy |
 | `s3.tf` | Private SSE-S3 ALB log bucket, account/prefix-scoped delivery and 30-day retention |
-| `route53_acm.tf` | Optional ACM certificate validation in an existing Route53 zone |
+| `route53_acm.tf` | Optional ACM certificate request and staged validation using Cloudflare DNS |
 | `outputs.tf` | Non-secret IDs/ARNs needed for Task 4 |
 
 ## Firstly, I did check the backend identity
@@ -71,7 +71,7 @@ I Edit, replacing every placeholder after the configuration test, terraform vali
 - `eks_admin_principal_arn`: an existing IAM role or user ARN authorized to administer this cluster. For SSO/assumed roles, use the IAM role ARN, not the `arn:aws:sts::...:assumed-role/.../session` ARN. Do not grant an untrusted principal cluster administration.
 - `public_api_cidrs`: your actual public egress IP/32 or other reviewed narrow range. Do not use the documentation TEST-NET addresses from mock tests.
 - `kubernetes_version`, `addon_versions`, `db_engine_version`: supported explicit versions, checked in the selected AWS Region. Placeholder strings are intentionally rejected. No old book release is chosen automatically.
-- Optional `domain_name` and `hosted_zone_id`: both required to create and validate the certificate. These must refer to an existing public hosted zone you control. HTTPS application exposure must wait for this certificate and Task 4 Ingress setup.
+- Optional `domain_name` requests an ACM certificate. Use the [Cloudflare validation workflow](README2.md#cloudflare-dns-and-acm) before enabling the validation stage.
 
 Read-only version discovery (requires the corresponding AWS describe permissions):
 
@@ -212,10 +212,14 @@ alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80},{"HTTPS":443}]'
 alb.ingress.kubernetes.io/ssl-redirect: "443"
 alb.ingress.kubernetes.io/healthcheck-path: /ready
 alb.ingress.kubernetes.io/load-balancer-attributes: >-
+  idle_timeout.timeout_seconds=60,
   access_logs.s3.enabled=true,
   access_logs.s3.bucket=REPLACE_WITH_LOG_BUCKET_OUTPUT,
   access_logs.s3.prefix=alb
 ```
+**ALB and application idle-timeout alignment:** The ALB idle timeout is explicitly configured to 60 seconds, while the Go HTTP server uses `IdleTimeout: 75 * time.Second`. The longer application idle timeout provides a 15-second margin to reduce HTTP/1.1 connection reuse races. These settings apply to different components and should not be made equal.
+
+ALB access logging is enabled only when the Helm `ingress.accessLogs.enabled` value is set to `true` and a valid S3 logging bucket is supplied.
 
 The API DNS alias is configured after the controller creates the ALB; Task 1
 creates only the certificate-validation DNS record. Logging does not exist until

@@ -167,14 +167,15 @@ variable "db_name" {
   default = "appdb"
 }
 variable "domain_name" {
-  description = "Optional API DNS name in an existing Route53 public hosted zone. Supply together with hosted_zone_id."
+  description = "Optional API DNS name in the authoritative public DNS zone."
   type        = string
   default     = null
 }
-variable "hosted_zone_id" {
-  description = "Existing public Route53 hosted zone ID; no duplicate hosted zone is created."
-  type        = string
-  default     = null
+variable "enable_acm_validation" {
+  description = "Wait for ACM issuance after publishing and verifying the DNS validation records."
+  type        = bool
+  default     = false
+  nullable    = false
 }
 
 variable "application_namespace" {

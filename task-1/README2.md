@@ -148,7 +148,7 @@ Use `git status`, `git check-ignore -v` and `git ls-files` to verify which files
 | S3 logging | ALB log bucket with SSE-S3 (`AES256`), public-access blocking and lifecycle | ALB access logging requires SSE-S3; inline Trivy exception documented |
 | SSM | Optional SSM and SSM Messages interface endpoints; session log group | `enable_ssm_endpoints=false` in reviewed variables; enabling costs extra |
 | IAM/OIDC | Cluster, worker and workload roles; access controls and policies in Terraform | Verify trust policies, least privilege and live access before deployment |
-| Route 53 / ACM | Terraform configuration present | Domain ownership, DNS validation and HTTPS listener need runtime verification |
+| Cloudflare DNS / ACM | Terraform configuration present | Domain ownership, DNS validation and HTTPS listener need runtime verification |
 | Cluster Autoscaler | IAM configuration present | Runtime deployment and behavior not yet proven |
 
 ### Kubernetes API encryption and Trivy AWS-0039
@@ -356,3 +356,59 @@ See [VALIDATION.md](./VALIDATION.md) for completed, incomplete, and outstanding 
 Screenshots are **cropped to the relevant evidence** to reduce accidental disclosure of account identifiers, IP addresses, editor variables, and unrelated terminal history. Inspect every image again before publishing publicly. Screenshots show the dated state of work, not the latest status of external services.
 
 This file can be named `README2.md` without affecting the existing `README.md`. GitHub automatically displays `README.md` as a directory landing page; link to `README2.md` from it if you want readers to discover the extended engineering report. All image links here assume this file is stored in `task-1/` next to the `assets/` folder.
+
+## Cloudflare DNS and ACM
+
+**Live provisioning, DNS changes and runtime verification are NOT EXECUTED.**
+Namecheap is the registrar. Its nameserver delegation points to Cloudflare,
+which hosts the authoritative DNS records. Terraform manages the regional ACM
+certificate for the Task 4 Application Load Balancer.
+
+1. In an approved Terraform run, set `domain_name` to the API hostname and keep
+   `enable_acm_validation = false`. Remove obsolete `hosted_zone_id` inputs,
+   including any `TF_VAR_hosted_zone_id` automation. When `domain_name = null` and
+   `enable_acm_validation = false`, Terraform creates neither an ACM certificate
+   nor a validation resource. After the request stage, read
+   `terraform output -raw acm_requested_certificate_arn` and
+   `terraform output -json acm_dns_validation_records` from `task-1/infra`.
+2. In Cloudflare, manually create each returned validation record as a
+   **DNS-only CNAME**. Copy the name and target exactly, checking that
+   Cloudflare has not appended the zone twice. Disable flattening for the
+   validation record if enabled. Record the zone, CNAME name, target and change
+   ownership in the deployment evidence. Confirm delegation with
+   `dig +short NS example.com` and check the returned validation name with
+   `dig +short CNAME <validation-fqdn> @1.1.1.1`.
+3. Once public DNS returns the ACM target, set `enable_acm_validation = true`
+   in the approved inputs. Terraform waits for issuance. Check the certificate
+   in the same region as the ALB with
+   `aws acm describe-certificate --region <region> --certificate-arn <requested-arn> --query Certificate.Status`.
+   Require `ISSUED` and a populated `terraform output -raw acm_certificate_arn`
+   before passing that validated ARN to Helm as `ingress.certificateArn`.
+
+   After successful issuance, keep `enable_acm_validation = true` in the
+   approved environment configuration for subsequent Terraform runs.
+
+4. After the controller creates the ALB, manage the application hostname
+   record separately in Cloudflare. It points to the ALB. The validation
+   CNAME points to ACM and should remain in place for eligible managed renewal
+   while the certificate is in use.
+
+If validation stalls, query the authoritative nameservers directly with
+`dig @<cloudflare-nameserver> <validation-fqdn> CNAME`. Check delegation,
+duplicated suffixes, proxying, flattening and the exact target. If DNS matches
+but issuance still fails, inspect the ACM status and failure reason and review
+restrictive CAA records. If the Ingress fails after issuance, check the
+certificate region, hostname coverage and the ARN passed in Helm values.
+
+For a replacement, review the plan and preserve the working ALB certificate
+until the replacement is issued and attached. `create_before_destroy` orders
+ACM resources but does not coordinate the separate Helm attachment. Use an
+explicit parallel certificate and cutover plan if new DNS validation is needed
+while the current certificate is serving. Before switching this configuration
+on an existing state, review whether the old Route 53 record is tracked and
+would be removed. Keep every validation record still required for issuance or
+renewal. The DNS owner removes obsolete Cloudflare records manually after
+reviewing shared use and confirming that the ALB and certificates no longer
+depend on them.
+
+[ACM DNS validation](https://docs.aws.amazon.com/acm/latest/userguide/dns-validation.html) · [Cloudflare proxy status](https://developers.cloudflare.com/dns/proxy-status/)
