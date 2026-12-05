@@ -185,7 +185,6 @@ jobs:
       IMAGE_REPOSITORY: ${{ needs.test-scan-publish.outputs.repository }}
       IMAGE_DIGEST: ${{ needs.test-scan-publish.outputs.digest }}
       API_BASE_URL: ${{ vars.API_BASE_URL }}
-      KUBECONFIG: ${{ runner.temp }}/task-api-kubeconfig
     steps:
       - uses: actions/checkout@v6
         with:
@@ -238,6 +237,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          export KUBECONFIG="$RUNNER_TEMP/task-api-kubeconfig"
           aws eks update-kubeconfig --name "$EKS_CLUSTER" --kubeconfig "$KUBECONFIG"
           bash task-3/scripts/deploy-app.sh
       - name: Reassume endpoint maintenance role

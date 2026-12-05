@@ -93,3 +93,14 @@ recovery when the runner stops. The IAM endpoint write cannot be constrained to
 one CIDR by the documented policy, the runner IP may change, and GitHub
 concurrency does not serialize Terraform or console changes. A runner that
 terminates unexpectedly may leave the temporary CIDR in place.
+
+## Workflow expression validation
+
+GitHub rejected the workflow before execution because `runner.temp` was used
+in job-level `env`, where the `runner` context is unavailable. The earlier YAML
+and shell mocks did not validate GitHub's expression scopes. The deployment
+step now exports `KUBECONFIG` from `RUNNER_TEMP` at shell execution time.
+Endpoint opening and restoration both use `$RUNNER_TEMP/endpoint.json`.
+
+Run `actionlint .github/workflows/task-2-cicd.yaml` on the full workflow before
+review. Keep the shell mocks for recovery behavior alongside expression linting.
