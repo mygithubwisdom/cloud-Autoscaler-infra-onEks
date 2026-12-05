@@ -25,7 +25,7 @@ spec:
               value: "${RDS_HOST}"
 
             - name: RDS_DATABASE
-              value: "appdb"
+              value: "${RDS_DATABASE}"
 
             - name: RDS_MASTER_SECRET_ARN
               value: "${RDS_MASTER_SECRET_ARN}"
@@ -45,7 +45,7 @@ spec:
       volumes:
         - name: rds-ca-bundle
           configMap:
-            name: task-api-task-api-rds-ca
+            name: "${RDS_CA_CONFIGMAP}"
             items:
               - key: global-bundle.pem
                 path: global-bundle.pem
