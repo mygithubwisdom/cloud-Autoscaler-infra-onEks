@@ -1,0 +1,11 @@
+apiVersion: 1
+providers:
+  - name: task5-monitoring
+    orgId: 1
+    folder: Task 5
+    type: file
+    disableDeletion: true
+    editable: false
+    options:
+      path: /var/lib/grafana/dashboards/task-5
+      foldersFromFilesStructure: false

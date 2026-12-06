@@ -1,0 +1,70 @@
+# Candidate thresholds below are provisional. They are not approved SLOs and
+# must be adjusted after runtime traffic and alert-delivery testing.
+# Alerts requiring kube-state-metrics are intentionally omitted while KSM is deferred.
+groups:
+  - name: task-api.alerts
+    interval: 30s
+    rules:
+      - alert: TaskAPITargetUnavailable
+        expr: (up{job="task-api"} == 0) or absent(up{job="task-api"})
+        for: 2m
+        labels:
+          severity: warning
+          threshold_status: provisional
+        annotations:
+          summary: "An API metrics target is unavailable"
+          description: "Check the target Pod, node, readiness and NetworkPolicy path; identify the Pod before mitigation."
+
+      - alert: TaskAPIPodHigh5xxRatio
+        expr: |
+          (task_api:pod_error_ratio:rate5m > 5)
+          and on (namespace, pod, node)
+          (task_api:requests:rate5m > 0.1)
+        for: 10m
+        labels:
+          severity: warning
+          threshold_status: provisional
+        annotations:
+          summary: "An API Pod has an elevated 5xx response percentage"
+          description: "Pod {{ $labels.pod }} on node {{ $labels.node }} exceeds the proposed 5% Pod failure ratio with at least 0.1 requests/second."
+
+      - alert: TaskAPIServiceHigh5xxRatio
+        expr: |
+          (task_api:service_error_ratio:rate5m > 2)
+          and on (namespace)
+          (sum by (namespace) (task_api:requests:rate5m) > 0.2)
+        for: 10m
+        labels:
+          severity: critical
+          threshold_status: provisional
+        annotations:
+          summary: "The API service has an elevated 5xx response percentage"
+          description: "Service 5xx percentage exceeds the proposed 2% threshold with at least 0.2 requests/second."
+
+      - alert: TaskAPIPodErrorConcentration
+        expr: |
+          (task_api:pod_error_share:rate5m > 50)
+          and on (namespace, pod, node)
+          (task_api:errors:rate5m > 0.05)
+          and on (namespace, pod, node)
+          (task_api:requests:rate5m > 0.1)
+        for: 5m
+        labels:
+          severity: warning
+          threshold_status: provisional
+        annotations:
+          summary: "One API Pod contributes a large share of service 5xx errors"
+          description: "Pod {{ $labels.pod }} on node {{ $labels.node }} contributes over the proposed 50% share of service 5xx errors. This is an error-contribution share, not the Pod's own failure percentage."
+
+      - alert: TaskAPIPodP95LatencyHigh
+        expr: |
+          (task_api:request_duration_seconds:p95_5m > 0.5)
+          and on (namespace, pod, node)
+          (task_api:requests:rate5m > 0.1)
+        for: 10m
+        labels:
+          severity: warning
+          threshold_status: provisional
+        annotations:
+          summary: "An API Pod has elevated p95 request latency"
+          description: "Pod {{ $labels.pod }} on node {{ $labels.node }} exceeds the proposed 0.5 second p95 threshold with sufficient traffic."

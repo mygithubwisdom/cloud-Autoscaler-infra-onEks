@@ -1,0 +1,98 @@
+# These recording rules use only Task API metrics; none requires kube-state-metrics.
+groups:
+  - name: task-api.recording
+    interval: 30s
+    rules:
+      - record: task_api:requests:rate5m
+        expr: |
+          sum by (namespace, pod, node) (
+            rate(http_server_requests_total{
+              job="task-api",
+              route!~"GET /health|GET /ready"
+            }[5m])
+          )
+
+      - record: task_api:requests_by_route:rate5m
+        expr: |
+          sum by (namespace, pod, node, route) (
+            rate(http_server_requests_total{
+              job="task-api",
+              route!~"GET /health|GET /ready"
+            }[5m])
+          )
+
+      - record: task_api:errors:rate5m
+        expr: |
+          sum by (namespace, pod, node) (
+            rate(http_server_requests_total{
+              job="task-api",
+              status=~"5..",
+              route!~"GET /health|GET /ready"
+            }[5m])
+          )
+          or on (namespace, pod, node)
+          (0 * task_api:requests:rate5m)
+
+      - record: task_api:pod_error_ratio:rate5m
+        expr: |
+          (
+            100 * (
+              task_api:errors:rate5m
+              / on (namespace, pod, node)
+              task_api:requests:rate5m
+            )
+          )
+          and on (namespace, pod, node)
+          (task_api:requests:rate5m > 0)
+
+      - record: task_api:service_error_ratio:rate5m
+        expr: |
+          (
+            100 * (
+              sum by (namespace) (task_api:errors:rate5m)
+              / on (namespace)
+              sum by (namespace) (task_api:requests:rate5m)
+            )
+          )
+          and on (namespace)
+          (sum by (namespace) (task_api:requests:rate5m) > 0)
+
+      - record: task_api:pod_error_share:rate5m
+        expr: |
+          (
+            100 * (
+              task_api:errors:rate5m
+              / on (namespace) group_left
+              sum by (namespace) (task_api:errors:rate5m)
+            )
+          )
+          and on (namespace, pod, node)
+          (task_api:errors:rate5m > 0)
+
+      - record: task_api:request_duration_seconds:p50_5m
+        expr: |
+          histogram_quantile(
+            0.50,
+            sum by (le, namespace, pod, node) (
+              rate(http_server_request_duration_seconds_bucket{
+                job="task-api",
+                route!~"GET /health|GET /ready"
+              }[5m])
+            )
+          )
+
+      - record: task_api:request_duration_seconds:p95_5m
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le, namespace, pod, node) (
+              rate(http_server_request_duration_seconds_bucket{
+                job="task-api",
+                route!~"GET /health|GET /ready"
+              }[5m])
+            )
+          )
+
+      - record: task_api:target_up:bool
+        expr: |
+          max by (namespace, pod, node) (up{job="task-api"})
