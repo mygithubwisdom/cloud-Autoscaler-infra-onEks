@@ -4,10 +4,16 @@ name: Task 2 - Test, Scan, and Publish
 on:
   pull_request:
     branches: ["main"]
+  push:
+    branches: ["main"]
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: task-2-cicd-image-publish
+  cancel-in-progress: false
 
 env:
   IMAGE_NAME: assessment-api
@@ -17,6 +23,9 @@ jobs:
     name: Test, scan, and publish image
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      repository: ${{ steps.publish.outputs.repository }}
+      digest: ${{ steps.publish.outputs.digest }}
 
     permissions:
       contents: read
@@ -39,6 +48,20 @@ jobs:
       - name: Run unit tests
         run: go test -race ./...
 
+      - name: Set up Python
+        uses: actions/setup-python@v6.2.0
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: task-4/bootstrap/requirements.txt
+
+      - name: Install PostgreSQL bootstrap dependencies
+        working-directory: task-4/bootstrap
+        run: |
+          python -m pip install -r requirements.txt
+      - name: run PostgreSQL bootstrap unit tests
+        working-directory: task-4/bootstrap
+        run: python -m unittest discover -s . -p "test_*.py" -v
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
@@ -65,8 +88,26 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
 
+      - name: Build PostgreSQL bootstrap image
+        uses: docker/build-push-action@v7
+        with:
+          context: task-4/bootstrap
+          file: task-4/bootstrap/Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: assessment-db-bootstrap:${{ github.sha }}
+
+      - name: Scan PostgreSQL bootstrap image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: assessment-db-bootstrap:${{ github.sha }}
+          format: table
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
       - name: Configure AWS credentials through OIDC
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         uses: aws-actions/configure-aws-credentials@v6.3.0
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
@@ -75,16 +116,154 @@ jobs:
           role-session-name: github-actions-ecr-${{ github.run_id }}
 
       - name: Log in to Amazon ECR
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         id: ecr-login
         uses: aws-actions/amazon-ecr-login@v2
 
       - name: Tag and push verified image
-        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        id: publish
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:
           ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
           ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
           IMAGE_TAG: ${{ github.sha }}
         run: |
-          docker tag "$IMAGE_NAME:$IMAGE_TAG" "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
-          docker push "$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
+          set -euo pipefail
+          repository="$ECR_REGISTRY/$ECR_REPOSITORY"
+          local_id=$(docker image inspect --format '{{.Id}}' "$IMAGE_NAME:$IMAGE_TAG")
+          if ! aws ecr describe-images --repository-name "$ECR_REPOSITORY" \
+              --image-ids imageTag="$IMAGE_TAG" >/dev/null 2>ecr-error.txt; then
+            grep -q ImageNotFoundException ecr-error.txt || { cat ecr-error.txt >&2; exit 1; }
+            docker tag "$IMAGE_NAME:$IMAGE_TAG" "$repository:$IMAGE_TAG"
+            docker push "$repository:$IMAGE_TAG"
+          fi
+          result=$(aws ecr batch-get-image --repository-name "$ECR_REPOSITORY" \
+            --image-ids imageTag="$IMAGE_TAG")
+          digest=$(jq -er '.images[0].imageId.imageDigest' <<< "$result")
+          remote_id=$(jq -er '.images[0].imageManifest | fromjson | .config.digest' <<< "$result")
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ && "$remote_id" == "$local_id" ]]
+          printf 'repository=%s\ndigest=%s\n' "$repository" "$digest" >> "$GITHUB_OUTPUT"
+      - name: Tag and push verified PostgreSQL bootstrap image
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
+          BOOTSTRAP_ECR_REPOSITORY: ${{ vars.BOOTSTRAP_ECR_REPOSITORY }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          if aws ecr describe-images \
+               --repository-name "$BOOTSTRAP_ECR_REPOSITORY" \
+               --image-ids imageTag="$IMAGE_TAG" \
+            > /dev/null 2> ecr-error.txt; then
+            echo "Bootstrap image  $IMAGE_TAG already exists. Skipping push."
+          elif grep -q 'ImageNotFoundException' ecr-error.txt; then
+            docker tag "assessment-db-bootstrap:$IMAGE_TAG" "$ECR_REGISTRY/$BOOTSTRAP_ECR_REPOSITORY:$IMAGE_TAG"
+            docker push "$ECR_REGISTRY/$BOOTSTRAP_ECR_REPOSITORY:$IMAGE_TAG"
+          else
+            echo "ECR lookup failed:"
+            cat ecr-error.txt
+            exit 1
+          fi
+
+  deploy:
+    name: Supervised application deployment
+    needs: test-scan-publish
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && vars.ENABLE_SUPERVISED_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 65
+    concurrency:
+      group: task-api-production-endpoint
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      EKS_CLUSTER: ${{ vars.EKS_CLUSTER }}
+      EKS_CLUSTER_ARN: ${{ vars.EKS_CLUSTER_ARN }}
+      EKS_OPERATOR_CIDRS: ${{ vars.EKS_OPERATOR_CIDRS }}
+      IMAGE_REPOSITORY: ${{ needs.test-scan-publish.outputs.repository }}
+      IMAGE_DIGEST: ${{ needs.test-scan-publish.outputs.digest }}
+      API_BASE_URL: ${{ vars.API_BASE_URL }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v4.3.1
+      - name: Verify release is current
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+      - name: Verify production approval configuration
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          environment="repos/$GITHUB_REPOSITORY/environments/production"
+          gh api "$environment" | jq -e '
+            .deployment_branch_policy.custom_branch_policies == true and
+            .deployment_branch_policy.protected_branches == false and
+            any(.protection_rules[]?;
+                .type == "required_reviewers" and (.reviewers | length) > 0)
+          ' >/dev/null
+          gh api "$environment/deployment-branch-policies" --paginate --slurp |
+            jq -e '[.[].branch_policies[]] |
+              length == 1 and .[0].name == "main" and .[0].type == "branch"
+            ' >/dev/null
+      - name: Assume endpoint maintenance role
+        uses: aws-actions/configure-aws-credentials@v6.3.0
+        with:
+          role-to-assume: ${{ vars.EKS_ENDPOINT_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+      - name: Open temporary runner access
+        id: endpoint
+        run: |
+          RUNNER_IPV4=$(curl -4fsS --connect-timeout 5 --max-time 10 https://checkip.amazonaws.com)
+          export RUNNER_IPV4
+          python3 task-3/scripts/eks-release-endpoint.py open "$RUNNER_TEMP/endpoint.json"
+      - name: Assume application deploy role
+        uses: aws-actions/configure-aws-credentials@v6.3.0
+        with:
+          role-to-assume: ${{ vars.EKS_APPLICATION_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+          unset-current-credentials: true
+      - name: Deploy commissioned release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          export KUBECONFIG="$RUNNER_TEMP/task-api-kubeconfig"
+          aws eks update-kubeconfig --name "$EKS_CLUSTER" --kubeconfig "$KUBECONFIG"
+          bash task-3/scripts/deploy-app.sh
+      - name: Reassume endpoint maintenance role
+        if: always() && (steps.endpoint.outcome == 'success' || steps.endpoint.outcome == 'failure' || steps.endpoint.outcome == 'cancelled')
+        id: cleanup_identity
+        uses: aws-actions/configure-aws-credentials@v6.3.0
+        with:
+          role-to-assume: ${{ vars.EKS_ENDPOINT_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+          unset-current-credentials: true
+      - name: Restore and verify endpoint access
+        if: always() && (steps.endpoint.outcome == 'success' || steps.endpoint.outcome == 'failure' || steps.endpoint.outcome == 'cancelled')
+        env:
+          CLEANUP_IDENTITY_OUTCOME: ${{ steps.cleanup_identity.outcome }}
+        run: |
+          journal="$RUNNER_TEMP/endpoint.json"
+          if [[ ! -f "$journal" ]]; then
+            echo "::error::Endpoint recovery journal missing after attempted runner access. Operator must verify and restore the approved EKS endpoint configuration."
+            exit 1
+          fi
+          if [[ "$CLEANUP_IDENTITY_OUTCOME" != success ]]; then
+            echo "::error::Endpoint maintenance credentials unavailable. Operator must verify and restore the approved EKS endpoint configuration."
+            exit 1
+          fi
+          if ! python3 task-3/scripts/eks-release-endpoint.py restore "$journal"; then
+            echo "::error::Endpoint restoration failed. Operator must verify and restore the approved EKS endpoint configuration."
+            exit 1
+          fi
