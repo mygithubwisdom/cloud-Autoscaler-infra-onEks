@@ -141,7 +141,15 @@ jobs:
             --image-ids imageTag="$IMAGE_TAG")
           digest=$(jq -er '.images[0].imageId.imageDigest' <<< "$result")
           remote_id=$(jq -er '.images[0].imageManifest | fromjson | .config.digest' <<< "$result")
+
+          echo "========== ECR IMAGE VERIFICATION =========="
+          echo "Local image ID: $local_id"
+          echo "ECR manifest digest: $digest"
+          echo "ECR config digest: $remote_id"
+          echo "============================================="
+
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ && "$remote_id" == "$local_id" ]]
+
           printf 'repository=%s\ndigest=%s\n' "$repository" "$digest" >> "$GITHUB_OUTPUT"
       - name: Tag and push verified PostgreSQL bootstrap image
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
