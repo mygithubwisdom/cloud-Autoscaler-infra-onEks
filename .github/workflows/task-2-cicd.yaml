@@ -66,6 +66,7 @@ jobs:
         uses: docker/setup-buildx-action@v4
 
       - name: Build image
+        id: api-build
         uses: docker/build-push-action@v7
         with:
           context: task-2-cicd
@@ -80,7 +81,10 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Inspect local API image
+        env:
+          BUILDX_DIGEST: ${{ steps.api-build.outputs.digest }}
         run: |
+          echo "Buildx digest: $BUILDX_DIGEST"
           docker image inspect "$IMAGE_NAME:${{ github.sha }}" \
             --format 'Image ID: {{.Id}}{{println}}Repo digests: {{json .RepoDigests}}'
 
