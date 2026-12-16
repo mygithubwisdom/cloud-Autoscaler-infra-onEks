@@ -136,30 +136,33 @@ jobs:
           ECR_REGISTRY: ${{ steps.ecr-login.outputs.registry }}
           ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
           IMAGE_TAG: ${{ github.sha }}
+          BUILDX_DIGEST: ${{ steps.api-build.outputs.digest }}
         run: |
           set -euo pipefail
           repository="$ECR_REGISTRY/$ECR_REPOSITORY"
-          local_id=$(docker image inspect --format '{{.Id}}' "$IMAGE_NAME:$IMAGE_TAG")
+
           if ! aws ecr describe-images --repository-name "$ECR_REPOSITORY" \
               --image-ids imageTag="$IMAGE_TAG" >/dev/null 2>ecr-error.txt; then
             grep -q ImageNotFoundException ecr-error.txt || { cat ecr-error.txt >&2; exit 1; }
             docker tag "$IMAGE_NAME:$IMAGE_TAG" "$repository:$IMAGE_TAG"
             docker push "$repository:$IMAGE_TAG"
           fi
+
           result=$(aws ecr batch-get-image --repository-name "$ECR_REPOSITORY" \
             --image-ids imageTag="$IMAGE_TAG")
           digest=$(jq -er '.images[0].imageId.imageDigest' <<< "$result")
-          remote_id=$(jq -er '.images[0].imageManifest | fromjson | .config.digest' <<< "$result")
 
           echo "========== ECR IMAGE VERIFICATION =========="
-          echo "Local image ID: $local_id"
+          echo "Buildx digest: $BUILDX_DIGEST"
           echo "ECR manifest digest: $digest"
-          echo "ECR config digest: $remote_id"
           echo "============================================="
 
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ && "$remote_id" == "$local_id" ]]
+          [[ "$BUILDX_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          [[ "$digest" == "$BUILDX_DIGEST" ]]
 
           printf 'repository=%s\ndigest=%s\n' "$repository" "$digest" >> "$GITHUB_OUTPUT"
+
       - name: Tag and push verified PostgreSQL bootstrap image
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:
