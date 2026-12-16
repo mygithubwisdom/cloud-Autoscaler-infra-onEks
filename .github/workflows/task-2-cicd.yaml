@@ -79,6 +79,11 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      - name: Inspect local API image
+        run: |
+          docker image inspect "$IMAGE_NAME:${{ github.sha }}" \
+            --format 'Image ID: {{.Id}}{{println}}Repo digests: {{json .RepoDigests}}'
+
       - name: Scan image for HIGH and CRITICAL vulnerabilities
         uses: aquasecurity/trivy-action@v0.36.0
         with:
